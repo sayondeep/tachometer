@@ -304,6 +304,31 @@ float tachometer_calculate_rpm(tachometer_handle_t tach, int pulse_count_diff, u
     return rpm;
 }
 
+esp_err_t tachometer_calculate_distance(tachometer_handle_t tach, int pulse_count, tachometer_rpm_data_t *data)
+{
+    ESP_RETURN_ON_FALSE(tach && data, ESP_ERR_INVALID_ARG, TAG, "invalid argument");
+
+    // Calculate motor revolutions from pulse count
+    data->motor_revolutions = (float)pulse_count / (float)tach->config.pulses_per_revolution;
+
+    // Calculate output revolutions (after gear reduction)
+    if (tach->config.gear_ratio > 0.0f) {
+        data->output_revolutions = data->motor_revolutions / tach->config.gear_ratio;
+    } else {
+        data->output_revolutions = data->motor_revolutions;  // No gears, direct drive
+    }
+
+    // Calculate linear distance (drum circumference × revolutions)
+    if (tach->config.drum_diameter_mm > 0.0f) {
+        float circumference_mm = 3.14159f * tach->config.drum_diameter_mm;
+        data->distance_mm = data->output_revolutions * circumference_mm;
+    } else {
+        data->distance_mm = 0.0f;  // No distance calculation configured
+    }
+
+    return ESP_OK;
+}
+
 static void tachometer_monitor_timer_cb(void *arg)
 {
     tachometer_handle_t tach = (tachometer_handle_t)arg;

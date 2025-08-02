@@ -28,6 +28,10 @@ typedef struct {
     uint16_t pulses_per_revolution;  /*!< Number of pulses per full revolution */
     bool enable_interrupts;          /*!< Enable interrupt-based operation */
     int watch_point_value;           /*!< PCNT watch point value for interrupts (0 = auto-calculate) */
+
+    // Distance calculation parameters (optional)
+    float gear_ratio;                /*!< Gear reduction ratio (motor_revs / output_revs), 0 = no gears */
+    float drum_diameter_mm;          /*!< Output drum/spool diameter in mm, 0 = no distance calc */
 } tachometer_config_t;
 
 /**
@@ -43,6 +47,11 @@ typedef struct {
     int pulse_count;                 /*!< Raw pulse count */
     uint32_t sample_time_ms;         /*!< Actual sampling time in milliseconds */
     uint64_t timestamp_us;           /*!< Timestamp when measurement was taken */
+
+    // Distance data (calculated if gear_ratio and drum_diameter are configured)
+    float motor_revolutions;         /*!< Motor revolutions since last measurement */
+    float output_revolutions;        /*!< Output shaft revolutions (after gears) */
+    float distance_mm;               /*!< Linear distance traveled in millimeters */
 } tachometer_rpm_data_t;
 
 /**
@@ -73,7 +82,9 @@ typedef struct {
     .sample_period_ms = 1000, \
     .pulses_per_revolution = 1, \
     .enable_interrupts = true, \
-    .watch_point_value = 0 \
+    .watch_point_value = 0, \
+    .gear_ratio = 0.0f, \
+    .drum_diameter_mm = 0.0f \
 }
 
 /**
@@ -143,6 +154,16 @@ esp_err_t tachometer_get_rpm(tachometer_handle_t tach, tachometer_rpm_data_t *rp
  * @return Calculated RPM value
  */
 float tachometer_calculate_rpm(tachometer_handle_t tach, int pulse_count_diff, uint64_t time_diff_us);
+
+/**
+ * @brief Calculate distance traveled from pulse count (with gear ratio and drum diameter)
+ *
+ * @param tach Tachometer handle
+ * @param pulse_count Total pulse count
+ * @param data RPM data structure to fill with distance calculations
+ * @return ESP_OK on success
+ */
+esp_err_t tachometer_calculate_distance(tachometer_handle_t tach, int pulse_count, tachometer_rpm_data_t *data);
 
 /**
  * @brief Get raw pulse count

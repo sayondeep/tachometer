@@ -27,6 +27,7 @@
 #include "esp_timer.h"
 #include "esp_check.h"
 #include "esp_random.h"
+#include <math.h>
 #include "pcnt_simulator.h"
 #include "tachometer.h"
 
@@ -41,6 +42,11 @@ static tachometer_handle_t tachometer = NULL;
 static volatile int pulse_event_count = 0;
 static volatile int rpm_event_count = 0;
 
+// Distance-based control
+static volatile bool *motor_control_flag = NULL;  // Pointer to motor running flag
+static float target_distance_mm = 0.0f;          // Target distance to travel
+static int target_pulse_count = 0;               // Pre-calculated target pulse count (integer)
+
 /**
  * @brief Pulse received callback - called when pulse threshold is reached
  * NOTE: This runs in ISR context - no logging or blocking operations allowed!
@@ -48,8 +54,15 @@ static volatile int rpm_event_count = 0;
 static bool on_pulse_received(tachometer_handle_t tach, int pulse_count, void *user_data)
 {
     pulse_event_count++;
-    // NOTE: Cannot use ESP_LOGI here - we're in interrupt context!
-    // Just increment counter for main task to report
+
+    // Distance-based motor control (if enabled) - INTEGER ONLY for ISR safety!
+    if (motor_control_flag && target_pulse_count > 0) {
+        // Simple integer comparison - no floating point in ISR!
+        if (pulse_count >= target_pulse_count) {
+            *motor_control_flag = false;  // Stop the motor!
+        }
+    }
+
     return false;  // No need to yield from ISR
 }
 
@@ -85,6 +98,10 @@ static esp_err_t init_interrupt_tachometer(void)
     config.enable_interrupts = true;  // Enable interrupt mode
     config.watch_point_value = 10;    // Trigger interrupt every 10 pulses
 
+    // Example window blind configuration
+    config.gear_ratio = 50.0f;        // 50:1 gear reduction (motor spins 50x faster than output)
+    config.drum_diameter_mm = 25.0f;  // 25mm diameter drum/spool
+
     ESP_RETURN_ON_ERROR(tachometer_new(&config, &tachometer), TAG, "Failed to create tachometer");
 
     // Register interrupt callbacks
@@ -111,9 +128,12 @@ static esp_err_t init_interrupt_tachometer(void)
  */
 static void demonstrate_blind_motor_simulation(void)
 {
-    ESP_LOGI(TAG, "Window Blind Motor Simulation");
-    ESP_LOGI(TAG, "   Motor can start moving at ANY random moment!");
-    ESP_LOGI(TAG, "   Interrupt system will catch pulses immediately when motor starts");
+    ESP_LOGI(TAG, "Smart Window Blind with Precision Position Control");
+    ESP_LOGI(TAG, "   Motor starts at random moments with DISTANCE-BASED CONTROL!");
+    ESP_LOGI(TAG, "   Motor automatically stops when target distance is reached");
+    ESP_LOGI(TAG, "   Interrupt system provides real-time position feedback");
+    ESP_LOGI(TAG, "   Gear Configuration: 50:1 reduction, 25mm drum diameter");
+    ESP_LOGI(TAG, "   Control Loop: Target Distance → Pulse Counting → Auto-Stop");
     ESP_LOGI(TAG, "");
 
     // Initialize simulator GPIO
@@ -126,9 +146,9 @@ static void demonstrate_blind_motor_simulation(void)
     ESP_LOGI(TAG, "Waiting for random motor movements...");
     ESP_LOGI(TAG, "");
 
-    for (int demo = 1; demo <= 6; demo++) {
-        // Random delay before motor starts (1-8 seconds)
-        int random_delay_ms = 1000 + (esp_random() % 7000);  // 1-8 seconds
+    for (int demo = 1; demo <= 8; demo++) {
+        // Random delay before motor starts (2-15 seconds)
+        int random_delay_ms = 2000 + (esp_random() % 13000);  // 2-15 seconds
         ESP_LOGI(TAG, "Demo %d: Waiting %.1f seconds for motor to start...",
                  demo, random_delay_ms / 1000.0f);
 
@@ -139,17 +159,23 @@ static void demonstrate_blind_motor_simulation(void)
 
         vTaskDelay(pdMS_TO_TICKS(random_delay_ms));
 
-                // Motor starts at random moment! Generate pulses for random duration
-        int planned_duration_ms = 500 + (esp_random() % 2000);  // 0.5-2.5 seconds
-        int motor_speed_hz = 15 + (esp_random() % 20);         // 15-35 Hz (varying speeds)
+                        // Motor starts at random moment! Set target distance instead of time duration
+        int motor_speed_hz = 10 + (esp_random() % 30);            // 10-40 Hz (wider speed range)
+        target_distance_mm = 50.0f + (esp_random() % 950);        // 50-1000mm (5cm to 1m blind movement)
 
-        ESP_LOGI(TAG, "   MOTOR STARTS! Speed: %d Hz, Planned duration: %.1f sec",
-                 motor_speed_hz, planned_duration_ms / 1000.0f);
+        // Pre-calculate target pulse count for ISR (integer-only math)
+        // Distance formula: distance_mm = pulse_count * π * 25mm / 50
+        // Rearranged: pulse_count = distance_mm * 50 / (π * 25) = distance_mm * 50 / 78.54 ≈ distance_mm * 0.6366
+        target_pulse_count = (int)(target_distance_mm * 0.6366f);  // Convert to integer for ISR
+
+        ESP_LOGI(TAG, "   MOTOR STARTS! Speed: %d Hz, Target: %.0f mm (%.1f cm), Pulses needed: %d",
+                 motor_speed_hz, target_distance_mm, target_distance_mm / 10.0f, target_pulse_count);
 
         uint64_t motor_start_time = esp_timer_get_time();
 
-        // Start continuous motor simulation
+        // Start continuous motor simulation with distance-based control
         volatile bool motor_running = true;
+        motor_control_flag = &motor_running;  // Give interrupt access to motor control
         TaskHandle_t motor_task = pcnt_simulator_start_continuous(PULSE_OUTPUT_GPIO, motor_speed_hz, &motor_running);
 
         if (motor_task == NULL) {
@@ -157,11 +183,17 @@ static void demonstrate_blind_motor_simulation(void)
             continue;
         }
 
-        // Let motor run for the planned duration
-        vTaskDelay(pdMS_TO_TICKS(planned_duration_ms));
+        // Wait for motor to reach target distance (or timeout after 30 seconds)
+        int timeout_count = 0;
+        while (motor_running && timeout_count < 300) {  // 30 second timeout (100ms * 300)
+            vTaskDelay(pdMS_TO_TICKS(100));
+            timeout_count++;
+        }
 
-                // Stop motor and IMMEDIATELY read count before any delays
-        motor_running = false;
+                        // Motor stopped (either reached target distance or timeout)
+        motor_running = false;  // Ensure motor is stopped
+        motor_control_flag = NULL;  // Disable distance control
+        target_pulse_count = 0;     // Reset target
 
         // Read pulse count IMMEDIATELY after stopping motor (before task cleanup)
         vTaskDelay(pdMS_TO_TICKS(10));  // Just 10ms for motor to register stop
@@ -175,24 +207,39 @@ static void demonstrate_blind_motor_simulation(void)
 
         float actual_duration_sec = (motor_stop_time - motor_start_time) / 1000000.0f;
 
-        // DEBUG: Show interrupt events vs final count
+        // Check if we reached target or timed out
+        bool reached_target = (timeout_count < 300);
+
+                // DEBUG: Show interrupt events vs final count
         ESP_LOGI(TAG, "     DEBUG: Final count=%d, Interrupt events=%d (should be %d pulses from interrupts)",
                  final_count, pulse_event_count, pulse_event_count * 10);
 
-        // Calculate expected pulses based on ACTUAL duration and speed
-        int expected_pulses_actual = (int)(motor_speed_hz * actual_duration_sec);
-
-        // Calculate actual RPM
+                // Calculate actual RPM and distance
         float actual_rpm = tachometer_calculate_rpm(tachometer, final_count, motor_stop_time - motor_start_time);
 
-        ESP_LOGI(TAG, "   MOTOR STOPPED!");
-        ESP_LOGI(TAG, "     Timing: Planned %.1fs → Actual %.2fs (%.0fms difference)",
-                 planned_duration_ms / 1000.0f, actual_duration_sec,
-                 (actual_duration_sec * 1000) - planned_duration_ms);
-        ESP_LOGI(TAG, "     Pulses: %d counted vs %d expected (%.1f%% accuracy)",
-                 final_count, expected_pulses_actual,
-                 expected_pulses_actual > 0 ? (100.0f * final_count / expected_pulses_actual) : 100.0f);
-        ESP_LOGI(TAG, "     Motor RPM: %.1f", actual_rpm);
+        // Calculate distance traveled
+        tachometer_rpm_data_t distance_data;
+        tachometer_calculate_distance(tachometer, final_count, &distance_data);
+
+                        ESP_LOGI(TAG, "   MOTOR STOPPED! (%s)", reached_target ? "TARGET REACHED" : "TIMEOUT");
+
+        // Calculate position error and true accuracy
+        float position_error_mm = distance_data.distance_mm - target_distance_mm;
+        float error_percentage = target_distance_mm > 0 ? (position_error_mm / target_distance_mm * 100.0f) : 0.0f;
+        float true_accuracy = 100.0f - fabsf(error_percentage);
+
+        ESP_LOGI(TAG, "     Target: %.0f mm → Actual: %.1f mm", target_distance_mm, distance_data.distance_mm);
+        if (position_error_mm > 0.5f) {
+            ESP_LOGI(TAG, "     Position Error: +%.1f mm overshoot (+%.1f%%)", position_error_mm, error_percentage);
+        } else if (position_error_mm < -0.5f) {
+            ESP_LOGI(TAG, "     Position Error: %.1f mm undershoot (%.1f%%)", position_error_mm, error_percentage);
+        } else {
+            ESP_LOGI(TAG, "     Position Error: ±%.1f mm (excellent!)", fabsf(position_error_mm));
+        }
+        ESP_LOGI(TAG, "     True Accuracy: %.1f%% (100%% = perfect positioning)", true_accuracy);
+        ESP_LOGI(TAG, "     Runtime: %.2f seconds at %.1f RPM", actual_duration_sec, actual_rpm);
+        ESP_LOGI(TAG, "     Gear Analysis: %.1f motor revs → %.2f output revs",
+                 distance_data.motor_revolutions, distance_data.output_revolutions);
         ESP_LOGI(TAG, "     Interrupts: %d pulse events, %d RPM events → %s",
                  pulse_event_count, rpm_event_count,
                  (pulse_event_count > 0) ? "DETECTED INSTANTLY!" : "MISSED");
