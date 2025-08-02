@@ -131,33 +131,20 @@ static void continuous_simulator_task(void *pvParameters)
 
     ESP_LOGI(TAG, "Continuous simulation started at %d Hz", params->frequency_hz);
 
-    // Use FreeRTOS delays for better task scheduling
-    int delay_ticks = pdMS_TO_TICKS((half_period_us + 500) / 1000); // Convert to ticks, round up
-    if (delay_ticks < 1) delay_ticks = 1; // Minimum 1 tick
+    ESP_LOGI(TAG, "Target frequency: %d Hz, Half period: %d μs", params->frequency_hz, half_period_us);
 
     int pulse_count = 0;
     while (*(params->running)) {
         gpio_set_level(params->gpio_num, 0);
-
-        // For high frequencies, use microsecond delay; for low frequencies, use task delay
-        if (half_period_us < 10000) { // < 10ms
-            esp_rom_delay_us(half_period_us);
-        } else {
-            vTaskDelay(delay_ticks);
-        }
+        esp_rom_delay_us(half_period_us);  // Use precise timing always
 
         gpio_set_level(params->gpio_num, 1);
+        esp_rom_delay_us(half_period_us);  // Use precise timing always
 
-        if (half_period_us < 10000) {
-            esp_rom_delay_us(half_period_us);
-        } else {
-            vTaskDelay(delay_ticks);
-        }
-
-        // Reset watchdog periodically (every 100 pulses or every second)
+        // Yield to other tasks periodically to prevent watchdog timeout
         pulse_count++;
-        if (pulse_count >= 100 || (pulse_count % params->frequency_hz) == 0) {
-            vTaskDelay(1); // Brief yield to other tasks and reset watchdog
+        if (pulse_count >= 50) {  // Every 50 pulses, yield briefly
+            vTaskDelay(1);
             pulse_count = 0;
         }
     }
