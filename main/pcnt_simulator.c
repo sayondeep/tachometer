@@ -55,67 +55,6 @@ void pcnt_simulator_generate_pulses(gpio_num_t gpio_num, int num_pulses, int fre
     ESP_LOGI(TAG, "Generated %d pulses", num_pulses);
 }
 
-void pcnt_simulator_generate_burst(gpio_num_t gpio_num, int burst_count, int pulses_per_burst,
-                                  int burst_frequency_hz, int burst_interval_ms)
-{
-    ESP_LOGI(TAG, "Generating %d bursts of %d pulses each at %d Hz",
-             burst_count, pulses_per_burst, burst_frequency_hz);
-
-    for (int burst = 0; burst < burst_count; burst++) {
-        ESP_LOGI(TAG, "Burst %d/%d", burst + 1, burst_count);
-        pcnt_simulator_generate_pulses(gpio_num, pulses_per_burst, burst_frequency_hz);
-
-        if (burst < burst_count - 1) {  // Don't delay after last burst
-            vTaskDelay(pdMS_TO_TICKS(burst_interval_ms));
-        }
-    }
-}
-
-void pcnt_simulator_sweep_frequency(gpio_num_t gpio_num, int start_freq_hz, int end_freq_hz,
-                                   int duration_sec, int step_duration_ms)
-{
-    if (start_freq_hz <= 0 || end_freq_hz <= 0 || duration_sec <= 0) {
-        ESP_LOGW(TAG, "Invalid sweep parameters");
-        return;
-    }
-
-    int total_steps = (duration_sec * 1000) / step_duration_ms;
-    float freq_step = (float)(end_freq_hz - start_freq_hz) / total_steps;
-
-    ESP_LOGI(TAG, "Frequency sweep: %d Hz -> %d Hz over %d seconds",
-             start_freq_hz, end_freq_hz, duration_sec);
-
-    for (int step = 0; step < total_steps; step++) {
-        int current_freq = start_freq_hz + (int)(freq_step * step);
-        int pulses_in_step = (current_freq * step_duration_ms) / 1000;
-
-        if (pulses_in_step > 0) {
-            pcnt_simulator_generate_pulses(gpio_num, pulses_in_step, current_freq);
-        }
-
-        // Brief pause between frequency steps
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-
-    ESP_LOGI(TAG, "Frequency sweep completed");
-}
-
-void pcnt_simulator_rpm_simulation(gpio_num_t gpio_num, int rpm, int pulses_per_rev, int duration_sec)
-{
-    if (rpm <= 0 || pulses_per_rev <= 0 || duration_sec <= 0) {
-        ESP_LOGW(TAG, "Invalid RPM simulation parameters");
-        return;
-    }
-
-    // Calculate frequency: RPM * pulses_per_rev / 60
-    float frequency_hz = (float)(rpm * pulses_per_rev) / 60.0f;
-    int total_pulses = (int)(frequency_hz * duration_sec);
-
-    ESP_LOGI(TAG, "RPM simulation: %d RPM, %d PPR, %.2f Hz, %d total pulses",
-             rpm, pulses_per_rev, frequency_hz, total_pulses);
-
-    pcnt_simulator_generate_pulses(gpio_num, total_pulses, (int)frequency_hz);
-}
 
 typedef struct {
     gpio_num_t gpio_num;

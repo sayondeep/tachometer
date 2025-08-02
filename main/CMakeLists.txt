@@ -8,7 +8,7 @@ idf_component_register(
     SRCS "main.c"
          "pcnt_simulator.c"
          "tachometer.c"
-         "tachometer_example.c"
+        
     INCLUDE_DIRS "."
     PRIV_REQUIRES esp_driver_pcnt esp_driver_gpio esp_timer
     REQUIRES log
