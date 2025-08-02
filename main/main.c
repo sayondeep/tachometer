@@ -26,6 +26,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_check.h"
+#include "esp_random.h"
 #include "pcnt_simulator.h"
 #include "tachometer.h"
 
@@ -295,6 +296,93 @@ static void demonstrate_tachometer_operations(void)
 }
 
 /**
+ * @brief Simulate window blind motor with random start times
+ */
+static void demonstrate_blind_motor_simulation(void)
+{
+    ESP_LOGI(TAG, "Window Blind Motor Simulation");
+    ESP_LOGI(TAG, "   Motor can start moving at ANY random moment!");
+    ESP_LOGI(TAG, "   Interrupt system will catch pulses immediately when motor starts");
+    ESP_LOGI(TAG, "");
+
+    // Initialize simulator GPIO
+    pcnt_simulator_init_gpio(PULSE_OUTPUT_GPIO);
+
+    // Start tachometer and enable monitoring
+    tachometer_start(tachometer);
+    tachometer_start_monitoring(tachometer);
+
+    ESP_LOGI(TAG, "Waiting for random motor movements...");
+    ESP_LOGI(TAG, "");
+
+    for (int demo = 1; demo <= 6; demo++) {
+        // Random delay before motor starts (1-8 seconds)
+        int random_delay_ms = 1000 + (esp_random() % 7000);  // 1-8 seconds
+        ESP_LOGI(TAG, "Demo %d: Waiting %.1f seconds for motor to start...",
+                 demo, random_delay_ms / 1000.0f);
+
+                // Reset interrupt counters AND hardware pulse count for this demo
+        pulse_event_count = 0;
+        rpm_event_count = 0;
+        tachometer_clear_count(tachometer);  // Clear hardware counter too!
+
+        vTaskDelay(pdMS_TO_TICKS(random_delay_ms));
+
+        // Motor starts at random moment! Generate pulses for random duration
+        int random_duration_ms = 500 + (esp_random() % 2000);  // 0.5-2.5 seconds
+        int motor_speed_hz = 15 + (esp_random() % 20);         // 15-35 Hz (varying speeds)
+        int expected_pulses = (motor_speed_hz * random_duration_ms) / 1000;
+
+        ESP_LOGI(TAG, "   MOTOR STARTS! Speed: %d Hz, Duration: %.1f sec, Expected pulses: ~%d",
+                 motor_speed_hz, random_duration_ms / 1000.0f, expected_pulses);
+
+        uint64_t motor_start_time = esp_timer_get_time();
+
+        // Start continuous motor simulation
+        volatile bool motor_running = true;
+        TaskHandle_t motor_task = pcnt_simulator_start_continuous(PULSE_OUTPUT_GPIO, motor_speed_hz, &motor_running);
+
+        if (motor_task == NULL) {
+            ESP_LOGE(TAG, "Failed to start motor simulation");
+            continue;
+        }
+
+        // Let motor run for the random duration
+        vTaskDelay(pdMS_TO_TICKS(random_duration_ms));
+
+        // Stop motor
+        motor_running = false;
+        vTaskDelay(pdMS_TO_TICKS(100));  // Give task time to finish
+
+        uint64_t motor_stop_time = esp_timer_get_time();
+        float actual_duration = (motor_stop_time - motor_start_time) / 1000000.0f;
+
+                // Get final pulse count
+        int final_count = 0;
+        tachometer_get_pulse_count(tachometer, &final_count);
+
+        // Calculate actual RPM
+        float actual_rpm = tachometer_calculate_rpm(tachometer, final_count, motor_stop_time - motor_start_time);
+
+        ESP_LOGI(TAG, "   MOTOR STOPPED! Duration: %.2f sec, Pulses: %d (expected ~%d), RPM: %.1f",
+                 actual_duration, final_count, expected_pulses, actual_rpm);
+        ESP_LOGI(TAG, "   Pulse Accuracy: %s",
+                 (abs(final_count - expected_pulses) <= 3) ? "ACCURATE" : "CHECK CALCULATION");
+        ESP_LOGI(TAG, "   Interrupt Response: %d pulse events, %d RPM events",
+                 pulse_event_count, rpm_event_count);
+        ESP_LOGI(TAG, "   Immediate Detection: %s",
+                 (pulse_event_count > 0) ? "SUCCESS - Caught instantly!" : "MISSED");
+        ESP_LOGI(TAG, "");
+
+        // Brief pause before next demo
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+
+    ESP_LOGI(TAG, "Window Blind Motor Simulation Completed!");
+    ESP_LOGI(TAG, "Key Achievement: Motor movements detected instantly at ANY moment!");
+}
+
+/**
  * @brief Clean up tachometer resources
  */
 static void cleanup_tachometer(void)
@@ -327,6 +415,7 @@ void app_main(void)
     ESP_LOGI(TAG, "   - Configurable watch points for interrupt frequency control");
     ESP_LOGI(TAG, "   - Square wave pulse generation for testing (no external HW needed)");
     ESP_LOGI(TAG, "   - Pulse and RPM callback demonstrations");
+    ESP_LOGI(TAG, "   - Window blind motor simulation with random start times");
     ESP_LOGI(TAG, "");
 
     // Initialize interrupt-based tachometer
@@ -336,7 +425,7 @@ void app_main(void)
         return;
     }
 
-    // Run demonstrations
+        // Run demonstrations
     demonstrate_interrupt_counting();
     vTaskDelay(pdMS_TO_TICKS(2000));
 
@@ -344,6 +433,9 @@ void app_main(void)
     vTaskDelay(pdMS_TO_TICKS(2000));
 
     demonstrate_realtime_monitoring();
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    demonstrate_blind_motor_simulation();
 
     // Cleanup
     cleanup_tachometer();
@@ -358,4 +450,5 @@ void app_main(void)
     ESP_LOGI(TAG, "   - PCNT hardware counts pulses with zero CPU overhead");
     ESP_LOGI(TAG, "   - Perfect for applications requiring immediate response to events");
     ESP_LOGI(TAG, "   - Square waves can arrive at any moment and be handled instantly!");
+    ESP_LOGI(TAG, "   - Window blind motors (or any random-start devices) detected immediately!");
 }
