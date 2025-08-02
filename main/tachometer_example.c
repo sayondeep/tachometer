@@ -27,7 +27,7 @@ static const char *TAG = "tachometer_example";
  */
 static bool rpm_update_callback(tachometer_handle_t tach, const tachometer_rpm_data_t *rpm_data, void *user_data)
 {
-    ESP_LOGI(TAG, "🔄 RPM Update - RPM: %.2f, Pulses: %d, Sample time: %ld ms",
+    ESP_LOGI(TAG, "RPM Update - RPM: %.2f, Pulses: %d, Sample time: %ld ms",
              rpm_data->rpm, rpm_data->pulse_count, rpm_data->sample_time_ms);
 
     // You can add your logic here, like:
@@ -51,7 +51,7 @@ static void square_wave_simulator_task(void *arg)
     };
     gpio_config(&config);
 
-    ESP_LOGI(TAG, "🎯 Starting square wave simulation on GPIO %d", SQUARE_WAVE_SIMULATE_GPIO);
+    ESP_LOGI(TAG, "Starting square wave simulation on GPIO %d", SQUARE_WAVE_SIMULATE_GPIO);
 
     int pulse_delay_ms = 100; // Start with 10 Hz (100ms period -> ~600 RPM)
     int direction = -1;       // -1 to speed up, +1 to slow down
@@ -78,7 +78,7 @@ static void square_wave_simulator_task(void *arg)
  */
 void basic_tachometer_example(void)
 {
-    ESP_LOGI(TAG, "🚀 Basic Tachometer Example");
+    ESP_LOGI(TAG, "Basic Tachometer Example");
 
     // Create tachometer configuration
     tachometer_config_t config = TACHOMETER_DEFAULT_CONFIG();
@@ -95,7 +95,7 @@ void basic_tachometer_example(void)
 
     // Start the tachometer
     ESP_ERROR_CHECK(tachometer_start(tach));
-    ESP_LOGI(TAG, "✅ Tachometer started, monitoring GPIO %d", config.signal_gpio);
+    ESP_LOGI(TAG, "Tachometer started, monitoring GPIO %d", config.signal_gpio);
 
     // Manual RPM readings for 10 seconds
     for (int i = 0; i < 10; i++) {
@@ -103,7 +103,7 @@ void basic_tachometer_example(void)
 
         tachometer_rpm_data_t rpm_data;
         if (tachometer_get_rpm(tach, &rpm_data) == ESP_OK) {
-            ESP_LOGI(TAG, "📊 Manual Reading %d - RPM: %.2f, Total pulses: %d",
+            ESP_LOGI(TAG, "Manual Reading %d - RPM: %.2f, Total pulses: %d",
                      i + 1, rpm_data.rpm, rpm_data.pulse_count);
         }
     }
@@ -119,7 +119,7 @@ void basic_tachometer_example(void)
  */
 void advanced_tachometer_example(void)
 {
-    ESP_LOGI(TAG, "🚀 Advanced Tachometer Example with Auto-Monitoring");
+    ESP_LOGI(TAG, "Advanced Tachometer Example with Auto-Monitoring");
 
     // Create tachometer with different configuration
     tachometer_config_t config = {
@@ -145,17 +145,17 @@ void advanced_tachometer_example(void)
     // Start tachometer and automatic monitoring
     ESP_ERROR_CHECK(tachometer_start(tach));
     ESP_ERROR_CHECK(tachometer_start_monitoring(tach));
-    ESP_LOGI(TAG, "✅ Auto-monitoring started (updates every 500ms)");
+    ESP_LOGI(TAG, "Auto-monitoring started (updates every 500ms)");
 
     // Let it run for 15 seconds with automatic callbacks
     vTaskDelay(pdMS_TO_TICKS(15000));
 
     // Get some manual readings while monitoring is still active
-    ESP_LOGI(TAG, "📋 Getting manual readings while auto-monitoring is active:");
+    ESP_LOGI(TAG, "Getting manual readings while auto-monitoring is active:");
     for (int i = 0; i < 3; i++) {
         int pulse_count;
         if (tachometer_get_pulse_count(tach, &pulse_count) == ESP_OK) {
-            ESP_LOGI(TAG, "💡 Raw pulse count: %d", pulse_count);
+            ESP_LOGI(TAG, "Raw pulse count: %d", pulse_count);
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
@@ -172,7 +172,7 @@ void advanced_tachometer_example(void)
  */
 void motor_rpm_example(void)
 {
-    ESP_LOGI(TAG, "🚀 Motor RPM Monitoring Example");
+    ESP_LOGI(TAG, "Motor RPM Monitoring Example");
 
     // Configuration for a motor with encoder (common setup)
     tachometer_config_t config = {
@@ -190,7 +190,7 @@ void motor_rpm_example(void)
     ESP_ERROR_CHECK(tachometer_new(&config, &tach));
 
     ESP_ERROR_CHECK(tachometer_start(tach));
-    ESP_LOGI(TAG, "✅ Motor RPM monitoring started (both edges, 48 PPR)");
+    ESP_LOGI(TAG, "Motor RPM monitoring started (both edges, 48 PPR)");
 
     // Monitor for 10 seconds with high-resolution readings
     for (int i = 0; i < 50; i++) {  // 50 readings over 10 seconds
@@ -199,7 +199,7 @@ void motor_rpm_example(void)
         tachometer_rpm_data_t rpm_data;
         if (tachometer_get_rpm(tach, &rpm_data) == ESP_OK) {
             if (i % 5 == 0) {  // Log every 5th reading to avoid spam
-                ESP_LOGI(TAG, "⚡ Motor RPM: %.1f, Pulse rate: %.1f Hz",
+                ESP_LOGI(TAG, "Motor RPM: %.1f, Pulse rate: %.1f Hz",
                          rpm_data.rpm,
                          (float)rpm_data.pulse_count * 1000.0f / rpm_data.sample_time_ms);
             }
@@ -216,9 +216,9 @@ void motor_rpm_example(void)
  */
 void tachometer_example_main(void)
 {
-    ESP_LOGI(TAG, "🎯 ESP32 Tachometer Examples Starting");
-    ESP_LOGI(TAG, "📌 Connect your square wave signal to GPIO %d", SQUARE_WAVE_INPUT_GPIO);
-    ESP_LOGI(TAG, "🔧 Or connect GPIO %d to GPIO %d for simulation",
+    ESP_LOGI(TAG, "ESP32 Tachometer Examples Starting");
+    ESP_LOGI(TAG, "Connect your square wave signal to GPIO %d", SQUARE_WAVE_INPUT_GPIO);
+    ESP_LOGI(TAG, "Or connect GPIO %d to GPIO %d for simulation",
              SQUARE_WAVE_SIMULATE_GPIO, SQUARE_WAVE_INPUT_GPIO);
 
     // Start the square wave simulator for testing
@@ -236,8 +236,8 @@ void tachometer_example_main(void)
 
     motor_rpm_example();
 
-    ESP_LOGI(TAG, "✨ All tachometer examples completed!");
-    ESP_LOGI(TAG, "💡 Tips:");
+    ESP_LOGI(TAG, "All tachometer examples completed!");
+    ESP_LOGI(TAG, "Tips:");
     ESP_LOGI(TAG, "   - Adjust pulses_per_revolution for your specific setup");
     ESP_LOGI(TAG, "   - Use glitch filter to eliminate noise");
     ESP_LOGI(TAG, "   - Count both edges for higher resolution");

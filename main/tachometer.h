@@ -26,6 +26,8 @@ typedef struct {
     bool count_falling_edge;         /*!< Count falling edges of square wave */
     uint32_t sample_period_ms;       /*!< Sampling period for RPM calculation in milliseconds */
     uint16_t pulses_per_revolution;  /*!< Number of pulses per full revolution */
+    bool enable_interrupts;          /*!< Enable interrupt-based operation */
+    int watch_point_value;           /*!< PCNT watch point value for interrupts (0 = auto-calculate) */
 } tachometer_config_t;
 
 /**
@@ -44,15 +46,18 @@ typedef struct {
 } tachometer_rpm_data_t;
 
 /**
- * @brief Event callback function type
+ * @brief Event callback function types
  */
-typedef bool (*tachometer_event_cb_t)(tachometer_handle_t tach, const tachometer_rpm_data_t *rpm_data, void *user_data);
+typedef bool (*tachometer_rpm_cb_t)(tachometer_handle_t tach, const tachometer_rpm_data_t *rpm_data, void *user_data);
+typedef bool (*tachometer_pulse_cb_t)(tachometer_handle_t tach, int pulse_count, void *user_data);
 
 /**
  * @brief Event callback configuration
  */
 typedef struct {
-    tachometer_event_cb_t on_rpm_update;  /*!< Callback when RPM is updated */
+    tachometer_rpm_cb_t on_rpm_update;      /*!< Callback when RPM is updated */
+    tachometer_pulse_cb_t on_pulse_received; /*!< Callback when pulses are received (interrupt-based) */
+    uint32_t pulse_threshold;                /*!< Number of pulses to trigger pulse callback (0 = every pulse) */
 } tachometer_event_callbacks_t;
 
 /**
@@ -66,7 +71,9 @@ typedef struct {
     .count_rising_edge = true, \
     .count_falling_edge = false, \
     .sample_period_ms = 1000, \
-    .pulses_per_revolution = 1 \
+    .pulses_per_revolution = 1, \
+    .enable_interrupts = true, \
+    .watch_point_value = 0 \
 }
 
 /**
@@ -126,6 +133,16 @@ esp_err_t tachometer_stop(tachometer_handle_t tach);
  *      - ESP_ERR_INVALID_STATE: Tachometer not started
  */
 esp_err_t tachometer_get_rpm(tachometer_handle_t tach, tachometer_rpm_data_t *rpm_data);
+
+/**
+ * @brief Calculate RPM from raw pulse count and time data (safe for main task)
+ *
+ * @param tach Tachometer handle
+ * @param pulse_count Current pulse count
+ * @param time_diff_us Time difference in microseconds
+ * @return Calculated RPM value
+ */
+float tachometer_calculate_rpm(tachometer_handle_t tach, int pulse_count_diff, uint64_t time_diff_us);
 
 /**
  * @brief Get raw pulse count

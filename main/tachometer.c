@@ -36,11 +36,18 @@ struct tachometer_t {
     tachometer_event_callbacks_t callbacks; /*!< Event callbacks */
     void *user_data;                        /*!< User data for callbacks */
 
-    // Timer for automatic monitoring
+    // Timer for automatic monitoring (backward compatibility)
     esp_timer_handle_t monitor_timer;       /*!< Timer for periodic RPM monitoring */
+
+    // Interrupt-based monitoring
+    bool interrupt_mode;                    /*!< Using interrupt-based monitoring */
+    int pulse_accumulator;                  /*!< Pulse accumulator for threshold-based callbacks */
+    int total_pulse_count;                  /*!< Total accumulated pulse count across interrupts */
+    int watch_point_interval;              /*!< Watch point interval for calculating totals */
 };
 
 static void tachometer_monitor_timer_cb(void *arg);
+static bool tachometer_pcnt_interrupt_handler(pcnt_unit_handle_t unit, const pcnt_watch_event_data_t *edata, void *user_ctx);
 
 esp_err_t tachometer_new(const tachometer_config_t *config, tachometer_handle_t *ret_tach)
 {
@@ -86,10 +93,41 @@ esp_err_t tachometer_new(const tachometer_config_t *config, tachometer_handle_t 
     ESP_GOTO_ON_ERROR(pcnt_channel_set_edge_action(tach->pcnt_channel, rising_action, falling_action), err, TAG, "set edge action failed");
     ESP_GOTO_ON_ERROR(pcnt_channel_set_level_action(tach->pcnt_channel, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_KEEP), err, TAG, "set level action failed");
 
+        // Configure interrupt-based monitoring if enabled
+    if (config->enable_interrupts) {
+        tach->interrupt_mode = true;
+
+        // Calculate watch point value if not specified
+        int watch_point = config->watch_point_value;
+        if (watch_point == 0) {
+            // Default: trigger interrupt every few pulses based on expected frequency
+            // For typical applications, trigger every 5-10 pulses for responsive feedback
+            watch_point = 10;
+        }
+
+                // Use simple approach: just one watch point at the interval
+        // When reached, the interrupt will fire and we can track pulses
+        ESP_GOTO_ON_ERROR(pcnt_unit_add_watch_point(tach->pcnt_unit, watch_point), err, TAG, "add watch point failed");
+
+        // Register interrupt callback
+        pcnt_event_callbacks_t pcnt_cbs = {
+            .on_reach = tachometer_pcnt_interrupt_handler,
+        };
+        ESP_GOTO_ON_ERROR(pcnt_unit_register_event_callbacks(tach->pcnt_unit, &pcnt_cbs, tach), err, TAG, "register PCNT callbacks failed");
+
+        // Store the watch point interval for interrupt calculations
+        tach->watch_point_interval = watch_point;
+
+        ESP_LOGI(TAG, "interrupt mode enabled, watch point at %d pulses", watch_point);
+    } else {
+        tach->interrupt_mode = false;
+        ESP_LOGI(TAG, "timer mode enabled");
+    }
+
     // Enable PCNT unit
     ESP_GOTO_ON_ERROR(pcnt_unit_enable(tach->pcnt_unit), err, TAG, "enable PCNT unit failed");
 
-    // Create timer for automatic monitoring
+    // Create timer for automatic monitoring (used in timer mode or as backup)
     esp_timer_create_args_t timer_args = {
         .callback = tachometer_monitor_timer_cb,
         .arg = tach,
@@ -214,7 +252,18 @@ esp_err_t tachometer_get_rpm(tachometer_handle_t tach, tachometer_rpm_data_t *rp
 esp_err_t tachometer_get_pulse_count(tachometer_handle_t tach, int *count)
 {
     ESP_RETURN_ON_FALSE(tach && count, ESP_ERR_INVALID_ARG, TAG, "invalid argument");
-    return pcnt_unit_get_count(tach->pcnt_unit, count);
+
+    if (tach->interrupt_mode) {
+        // In interrupt mode, return the accumulated total plus current partial count
+        int current_partial = 0;
+        pcnt_unit_get_count(tach->pcnt_unit, &current_partial);
+        *count = tach->total_pulse_count + current_partial;
+    } else {
+        // In timer mode, just return the raw PCNT count
+        return pcnt_unit_get_count(tach->pcnt_unit, count);
+    }
+
+    return ESP_OK;
 }
 
 esp_err_t tachometer_clear_count(tachometer_handle_t tach)
@@ -224,6 +273,7 @@ esp_err_t tachometer_clear_count(tachometer_handle_t tach)
     esp_err_t ret = pcnt_unit_clear_count(tach->pcnt_unit);
     if (ret == ESP_OK) {
         tach->last_count = 0;
+        tach->total_pulse_count = 0;  // Also clear total in interrupt mode
         tach->last_timestamp_us = esp_timer_get_time();
     }
     return ret;
@@ -241,6 +291,19 @@ esp_err_t tachometer_register_event_callbacks(tachometer_handle_t tach,
     return ESP_OK;
 }
 
+float tachometer_calculate_rpm(tachometer_handle_t tach, int pulse_count_diff, uint64_t time_diff_us)
+{
+    if (!tach || time_diff_us == 0) {
+        return 0.0f;
+    }
+
+    // Calculate RPM: (pulses/time) * (60 seconds) / (pulses_per_revolution)
+    float pulses_per_second = (float)pulse_count_diff * 1000000.0f / (float)time_diff_us;
+    float rpm = (pulses_per_second * 60.0f) / (float)tach->config.pulses_per_revolution;
+
+    return rpm;
+}
+
 static void tachometer_monitor_timer_cb(void *arg)
 {
     tachometer_handle_t tach = (tachometer_handle_t)arg;
@@ -255,17 +318,98 @@ static void tachometer_monitor_timer_cb(void *arg)
     }
 }
 
+static bool tachometer_pcnt_interrupt_handler(pcnt_unit_handle_t unit, const pcnt_watch_event_data_t *edata, void *user_ctx)
+{
+    tachometer_handle_t tach = (tachometer_handle_t)user_ctx;
+    bool high_task_awoken = false;
+
+    // Check both is_started AND is_monitoring for proper stop/start control
+    if (!tach->is_started || !tach->is_monitoring) {
+        return high_task_awoken;
+    }
+
+    // Each time we hit the watch point, we've counted that many more pulses
+    // Accumulate the total count across multiple watch point hits
+    tach->total_pulse_count += tach->watch_point_interval;
+    int current_count = tach->total_pulse_count;
+
+    // Handle pulse threshold callback
+    if (tach->callbacks.on_pulse_received) {
+        if (tach->callbacks.pulse_threshold == 0) {
+            // Call on every interrupt (every watch point reached)
+            tach->callbacks.on_pulse_received(tach, current_count, tach->user_data);
+        } else {
+            // Accumulate pulses and call when threshold is reached
+            tach->pulse_accumulator += (current_count - tach->last_count);
+            if (tach->pulse_accumulator >= tach->callbacks.pulse_threshold) {
+                tach->callbacks.on_pulse_received(tach, current_count, tach->user_data);
+                tach->pulse_accumulator = 0;
+            }
+        }
+    }
+
+    // Handle RPM update callback if registered
+    // NOTE: We cannot do floating point math in interrupt context!
+    // Just call the callback with raw data - let the callback decide what to do
+    if (tach->callbacks.on_rpm_update) {
+        tachometer_rpm_data_t rpm_data;
+        uint64_t current_timestamp_us = esp_timer_get_time();
+        uint64_t time_diff_us = current_timestamp_us - tach->last_timestamp_us;
+
+        // Fill RPM data with raw values - NO floating point calculations
+        rpm_data.rpm = 0.0f;  // Will be calculated by main task later if needed
+        rpm_data.pulse_count = current_count;
+        rpm_data.sample_time_ms = (uint32_t)(time_diff_us / 1000);
+        rpm_data.timestamp_us = current_timestamp_us;
+
+        // Call RPM callback with raw data
+        tach->callbacks.on_rpm_update(tach, &rpm_data, tach->user_data);
+
+        // Update last values (no floating point here)
+        tach->last_rpm_data.pulse_count = current_count;
+        tach->last_rpm_data.sample_time_ms = rpm_data.sample_time_ms;
+        tach->last_rpm_data.timestamp_us = current_timestamp_us;
+        tach->last_rpm_data.rpm = 0.0f;  // Will be calculated later if needed
+    }
+
+    // Update tracking values
+    tach->last_count = current_count;
+    tach->last_timestamp_us = esp_timer_get_time();
+
+    // Clear the PCNT counter to get ready for the next interval
+    pcnt_unit_clear_count(tach->pcnt_unit);
+
+    return high_task_awoken;
+}
+
 esp_err_t tachometer_start_monitoring(tachometer_handle_t tach)
 {
     ESP_RETURN_ON_FALSE(tach, ESP_ERR_INVALID_ARG, TAG, "invalid argument");
     ESP_RETURN_ON_FALSE(!tach->is_monitoring, ESP_ERR_INVALID_STATE, TAG, "already monitoring");
-    ESP_RETURN_ON_FALSE(tach->callbacks.on_rpm_update, ESP_ERR_INVALID_STATE, TAG, "callback not registered");
 
-    uint64_t period_us = (uint64_t)tach->config.sample_period_ms * 1000;
-    ESP_RETURN_ON_ERROR(esp_timer_start_periodic(tach->monitor_timer, period_us), TAG, "start timer failed");
+        if (tach->interrupt_mode) {
+        // For interrupt mode, we need at least one callback registered
+        ESP_RETURN_ON_FALSE(tach->callbacks.on_rpm_update || tach->callbacks.on_pulse_received,
+                           ESP_ERR_INVALID_STATE, TAG, "no callback registered for interrupt mode");
 
-    tach->is_monitoring = true;
-    ESP_LOGI(TAG, "monitoring started, period: %ld ms", tach->config.sample_period_ms);
+        // Reset PCNT counter when resuming monitoring to ensure watch point can trigger
+        // During the stopped period, counter may have passed the watch point
+        pcnt_unit_clear_count(tach->pcnt_unit);
+
+        tach->is_monitoring = true;
+        tach->pulse_accumulator = 0;
+        ESP_LOGI(TAG, "interrupt-based monitoring started");
+    } else {
+        // Timer mode requires RPM callback
+        ESP_RETURN_ON_FALSE(tach->callbacks.on_rpm_update, ESP_ERR_INVALID_STATE, TAG, "RPM callback not registered for timer mode");
+
+        uint64_t period_us = (uint64_t)tach->config.sample_period_ms * 1000;
+        ESP_RETURN_ON_ERROR(esp_timer_start_periodic(tach->monitor_timer, period_us), TAG, "start timer failed");
+
+        tach->is_monitoring = true;
+        ESP_LOGI(TAG, "timer-based monitoring started, period: %ld ms", tach->config.sample_period_ms);
+    }
+
     return ESP_OK;
 }
 
@@ -274,8 +418,13 @@ esp_err_t tachometer_stop_monitoring(tachometer_handle_t tach)
     ESP_RETURN_ON_FALSE(tach, ESP_ERR_INVALID_ARG, TAG, "invalid argument");
 
     if (tach->is_monitoring) {
-        ESP_RETURN_ON_ERROR(esp_timer_stop(tach->monitor_timer), TAG, "stop timer failed");
+        if (!tach->interrupt_mode) {
+            // Only stop timer in timer mode
+            ESP_RETURN_ON_ERROR(esp_timer_stop(tach->monitor_timer), TAG, "stop timer failed");
+        }
+
         tach->is_monitoring = false;
+        tach->pulse_accumulator = 0;
         ESP_LOGI(TAG, "monitoring stopped");
     }
 

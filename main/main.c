@@ -5,13 +5,13 @@
  */
 
 /**
- * @brief Simple PCNT Rising Edge Counter Example
+ * @brief Interrupt-Based Tachometer Example
  *
  * This example demonstrates:
- * - PCNT initialization for counting rising edges only
- * - Square wave signal generation for testing
- * - Real-time pulse counting and frequency measurement
- * - Basic tachometer/RPM calculation
+ * - Interrupt-based pulse counting with immediate response
+ * - Real-time RPM calculation triggered by pulse events
+ * - Square wave signal generation for testing (no external hardware needed)
+ * - Configurable pulse thresholds for callback triggering
  *
  * Hardware Setup:
  * - Connect GPIO 2 (output) to GPIO 0 (input) with a jumper wire
@@ -27,143 +27,179 @@
 #include "esp_timer.h"
 #include "esp_check.h"
 #include "pcnt_simulator.h"
+#include "tachometer.h"
 
-static const char *TAG = "pcnt_rising_edge";
+static const char *TAG = "interrupt_tachometer";
 
 // GPIO Configuration
 #define PULSE_OUTPUT_GPIO    GPIO_NUM_2    // Square wave generator
 #define PULSE_INPUT_GPIO     GPIO_NUM_0    // PCNT input (connect to GPIO 2)
 
-// PCNT Configuration
-#define PCNT_HIGH_LIMIT      10000
-#define PCNT_LOW_LIMIT      -10000
-
 // Global handles
-static pcnt_unit_handle_t pcnt_unit = NULL;
-static pcnt_channel_handle_t pcnt_channel = NULL;
+static tachometer_handle_t tachometer = NULL;
+static volatile int pulse_event_count = 0;
+static volatile int rpm_event_count = 0;
 
 /**
- * @brief Initialize PCNT unit for rising edge counting
+ * @brief Pulse received callback - called when pulse threshold is reached
+ * NOTE: This runs in ISR context - no logging or blocking operations allowed!
  */
-static esp_err_t init_pcnt_rising_edge(void)
+static bool on_pulse_received(tachometer_handle_t tach, int pulse_count, void *user_data)
 {
-    ESP_LOGI(TAG, "🔧 Initializing PCNT for rising edge counting");
+    pulse_event_count++;
+    // NOTE: Cannot use ESP_LOGI here - we're in interrupt context!
+    // Just increment counter for main task to report
+    return false;  // No need to yield from ISR
+}
 
-    // Create PCNT unit
-    pcnt_unit_config_t unit_config = {
-        .high_limit = PCNT_HIGH_LIMIT,
-        .low_limit = PCNT_LOW_LIMIT,
-        .intr_priority = 0,
+/**
+ * @brief RPM update callback - called when RPM is calculated
+ * NOTE: This runs in ISR context - no logging or blocking operations allowed!
+ */
+static bool on_rpm_update(tachometer_handle_t tach, const tachometer_rpm_data_t *rpm_data, void *user_data)
+{
+    rpm_event_count++;
+    // NOTE: Cannot use ESP_LOGI here - we're in interrupt context!
+    // Store data for main task to report
+    return false;  // No need to yield from ISR
+}
+
+/**
+ * @brief Initialize interrupt-based tachometer
+ */
+static esp_err_t init_interrupt_tachometer(void)
+{
+    ESP_LOGI(TAG, "Initializing interrupt-based tachometer");
+
+    // Configure tachometer with interrupt mode enabled
+    tachometer_config_t config = TACHOMETER_DEFAULT_CONFIG();
+    config.signal_gpio = PULSE_INPUT_GPIO;
+    config.low_limit = -10000;
+    config.high_limit = 10000;
+    config.glitch_filter_ns = 1000;  // 1µs glitch filter
+    config.count_rising_edge = true;
+    config.count_falling_edge = false;
+    config.sample_period_ms = 1000;  // Not used in interrupt mode
+    config.pulses_per_revolution = 1;
+    config.enable_interrupts = true;  // Enable interrupt mode
+    config.watch_point_value = 10;    // Trigger interrupt every 10 pulses
+
+    ESP_RETURN_ON_ERROR(tachometer_new(&config, &tachometer), TAG, "Failed to create tachometer");
+
+    // Register interrupt callbacks
+    tachometer_event_callbacks_t callbacks = {
+        .on_rpm_update = on_rpm_update,
+        .on_pulse_received = on_pulse_received,
+        .pulse_threshold = 0,  // Call on every interrupt (every 10 pulses due to watch point)
     };
-    ESP_RETURN_ON_ERROR(pcnt_new_unit(&unit_config, &pcnt_unit), TAG, "Failed to create PCNT unit");
+    ESP_RETURN_ON_ERROR(tachometer_register_event_callbacks(tachometer, &callbacks, NULL),
+                       TAG, "Failed to register callbacks");
 
-    // Optional: Set glitch filter to ignore noise
-    pcnt_glitch_filter_config_t filter_config = {
-        .max_glitch_ns = 1000,  // 1µs glitch filter
-    };
-    ESP_RETURN_ON_ERROR(pcnt_unit_set_glitch_filter(pcnt_unit, &filter_config), TAG, "Failed to set filter");
-
-    // Create PCNT channel
-    pcnt_chan_config_t chan_config = {
-        .edge_gpio_num = PULSE_INPUT_GPIO,
-        .level_gpio_num = -1,  // Not using level detection
-    };
-    ESP_RETURN_ON_ERROR(pcnt_new_channel(pcnt_unit, &chan_config, &pcnt_channel), TAG, "Failed to create channel");
-
-    // ⭐ KEY CONFIGURATION: Count ONLY rising edges ⭐
-    ESP_RETURN_ON_ERROR(pcnt_channel_set_edge_action(pcnt_channel,
-                                                     PCNT_CHANNEL_EDGE_ACTION_INCREASE,  // Rising edge: count up
-                                                     PCNT_CHANNEL_EDGE_ACTION_HOLD),     // Falling edge: no action
-                        TAG, "Failed to set edge actions");
-
-    // Level actions (not used for simple edge counting)
-    ESP_RETURN_ON_ERROR(pcnt_channel_set_level_action(pcnt_channel,
-                                                      PCNT_CHANNEL_LEVEL_ACTION_KEEP,    // Low level: keep
-                                                      PCNT_CHANNEL_LEVEL_ACTION_KEEP),   // High level: keep
-                        TAG, "Failed to set level actions");
-
-    // Enable and start PCNT
-    ESP_RETURN_ON_ERROR(pcnt_unit_enable(pcnt_unit), TAG, "Failed to enable PCNT");
-    ESP_RETURN_ON_ERROR(pcnt_unit_start(pcnt_unit), TAG, "Failed to start PCNT");
-
-    ESP_LOGI(TAG, "✅ PCNT initialized - counting rising edges on GPIO %d", PULSE_INPUT_GPIO);
+    ESP_LOGI(TAG, "Interrupt-based tachometer initialized on GPIO %d", PULSE_INPUT_GPIO);
     return ESP_OK;
 }
 
 /**
- * @brief Demonstrate different pulse counting scenarios
+ * @brief Demonstrate interrupt-based pulse counting
  */
-static void demonstrate_rising_edge_counting(void)
+static void demonstrate_interrupt_counting(void)
 {
-    ESP_LOGI(TAG, "🎯 Starting Rising Edge Counting Demonstration");
+    ESP_LOGI(TAG, "Starting Interrupt-Based Counting Demonstration");
+    ESP_LOGI(TAG, "   Interrupts will trigger every 10 pulses");
     ESP_LOGI(TAG, "");
 
     // Initialize simulator GPIO
     pcnt_simulator_init_gpio(PULSE_OUTPUT_GPIO);
 
-    // Clear counter to start fresh
-    pcnt_unit_clear_count(pcnt_unit);
+    // Start tachometer and enable monitoring
+    tachometer_start(tachometer);
+    tachometer_start_monitoring(tachometer);
 
     struct {
         int pulses;
         int frequency_hz;
-        int expected_rpm_1ppr;  // RPM assuming 1 pulse per revolution
+        int expected_interrupts;
         const char* description;
     } test_cases[] = {
-        {10, 5, 300, "Low frequency test - 10 pulses at 5 Hz"},
-        {20, 10, 600, "Medium frequency test - 20 pulses at 10 Hz"},
-        {50, 25, 1500, "High frequency test - 50 pulses at 25 Hz"},
-        {100, 50, 3000, "Very high frequency test - 100 pulses at 50 Hz"}
+        {25, 10, 2, "Low frequency - 25 pulses at 10 Hz (2 interrupts expected)"},
+        {50, 20, 5, "Medium frequency - 50 pulses at 20 Hz (5 interrupts expected)"},
+        {100, 30, 10, "High frequency - 100 pulses at 30 Hz (10 interrupts expected)"},
+        {200, 50, 20, "Very high frequency - 200 pulses at 50 Hz (20 interrupts expected)"}
     };
 
     int num_tests = sizeof(test_cases) / sizeof(test_cases[0]);
 
     for (int i = 0; i < num_tests; i++) {
-        ESP_LOGI(TAG, "📋 Test %d: %s", i + 1, test_cases[i].description);
+        ESP_LOGI(TAG, "Test %d: %s", i + 1, test_cases[i].description);
 
-        // Record starting count and time
-        int start_count = 0;
-        pcnt_unit_get_count(pcnt_unit, &start_count);
+        // Reset counters
+        pulse_event_count = 0;
+        rpm_event_count = 0;
+        tachometer_clear_count(tachometer);
+
+                // Generate test pulses
+        ESP_LOGI(TAG, "   Generating %d pulses at %d Hz...", test_cases[i].pulses, test_cases[i].frequency_hz);
         uint64_t start_time = esp_timer_get_time();
 
-        // Generate test pulses
-        ESP_LOGI(TAG, "   🔄 Generating %d pulses at %d Hz...", test_cases[i].pulses, test_cases[i].frequency_hz);
+        int start_pulse_events = pulse_event_count;
+        int start_rpm_events = rpm_event_count;
+
         pcnt_simulator_generate_pulses(PULSE_OUTPUT_GPIO, test_cases[i].pulses, test_cases[i].frequency_hz);
 
-        // Small delay to ensure all pulses are counted
-        vTaskDelay(pdMS_TO_TICKS(100));
+        // Small delay to ensure all pulses are processed
+        vTaskDelay(pdMS_TO_TICKS(200));
 
-        // Read final count and calculate results
-        int end_count = 0;
-        pcnt_unit_get_count(pcnt_unit, &end_count);
+        // Check interrupt activity
+        int pulse_interrupts_fired = pulse_event_count - start_pulse_events;
+        int rpm_interrupts_fired = rpm_event_count - start_rpm_events;
+                ESP_LOGI(TAG, "   Interrupts fired during generation: Pulse=%d, RPM=%d",
+                 pulse_interrupts_fired, rpm_interrupts_fired);
+
         uint64_t end_time = esp_timer_get_time();
-
-        int counted_pulses = end_count - start_count;
         float time_sec = (end_time - start_time) / 1000000.0f;
-        float measured_freq = counted_pulses / time_sec;
-        float rpm_1ppr = measured_freq * 60.0f;
+
+        // Get final count
+        int final_count = 0;
+        tachometer_get_pulse_count(tachometer, &final_count);
+
+        // Calculate RPM in main task (safe for floating point)
+        float calculated_rpm = 0.0f;
+        if (time_sec > 0) {
+            int count_diff = final_count;
+            uint64_t time_diff_us = (uint64_t)(time_sec * 1000000);
+            calculated_rpm = tachometer_calculate_rpm(tachometer, count_diff, time_diff_us);
+        }
 
         // Display results
-        ESP_LOGI(TAG, "   📊 Results:");
+        ESP_LOGI(TAG, "   Results:");
         ESP_LOGI(TAG, "      Expected pulses: %d | Counted: %d | Success: %s",
-                 test_cases[i].pulses, counted_pulses,
-                 (counted_pulses == test_cases[i].pulses) ? "✅" : "❌");
-        ESP_LOGI(TAG, "      Time: %.3f sec | Measured freq: %.2f Hz | RPM (1PPR): %.0f",
-                 time_sec, measured_freq, rpm_1ppr);
+                 test_cases[i].pulses, final_count,
+                 (final_count == test_cases[i].pulses) ? "PASS" : "FAIL");
+        ESP_LOGI(TAG, "      Calculated RPM: %.1f | Expected RPM: %.1f",
+                 calculated_rpm, test_cases[i].frequency_hz * 60.0f);
+        ESP_LOGI(TAG, "      Pulse interrupts: %d (expected ~%d) | RPM interrupts: %d",
+                 pulse_event_count, test_cases[i].expected_interrupts, rpm_event_count);
+        ESP_LOGI(TAG, "      Test duration: %.3f seconds", time_sec);
         ESP_LOGI(TAG, "");
 
         // Brief pause between tests
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(1500));
     }
 }
 
 /**
- * @brief Demonstrate real-time monitoring
+ * @brief Demonstrate real-time interrupt monitoring
  */
 static void demonstrate_realtime_monitoring(void)
 {
-    ESP_LOGI(TAG, "🔄 Starting Real-time Monitoring (30 seconds)");
+    ESP_LOGI(TAG, "Starting Real-time Interrupt Monitoring (20 seconds)");
     ESP_LOGI(TAG, "   Generating continuous 15 Hz signal (900 RPM @ 1PPR)");
+    ESP_LOGI(TAG, "   Watch for interrupts every 10 pulses!");
+
+    // Reset counters
+    pulse_event_count = 0;
+    rpm_event_count = 0;
+    tachometer_clear_count(tachometer);
 
     // Start continuous pulse generation
     volatile bool simulation_running = true;
@@ -174,106 +210,103 @@ static void demonstrate_realtime_monitoring(void)
         return;
     }
 
-    // Clear counter for monitoring
-    pcnt_unit_clear_count(pcnt_unit);
+    // Monitor for 20 seconds, printing status every 2 seconds
+    for (int interval = 1; interval <= 10; interval++) {
+        vTaskDelay(pdMS_TO_TICKS(2000));  // 2 second intervals
 
-    // Monitor for 30 seconds
-    int last_count = 0;
-    uint64_t last_time = esp_timer_get_time();
-
-    for (int second = 1; second <= 30; second++) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-
-        // Read current count
+        // Get current count directly
         int current_count = 0;
-        pcnt_unit_get_count(pcnt_unit, &current_count);
-        uint64_t current_time = esp_timer_get_time();
-
-        // Calculate instantaneous frequency
-        int pulse_diff = current_count - last_count;
-        float time_diff_sec = (current_time - last_time) / 1000000.0f;
-        float instant_freq = pulse_diff / time_diff_sec;
-        float instant_rpm = instant_freq * 60.0f;
+        tachometer_get_pulse_count(tachometer, &current_count);
 
         // Calculate average frequency
-        float avg_freq = (float)current_count / second;
+        float elapsed_sec = interval * 2.0f;
+        float avg_freq = (float)current_count / elapsed_sec;
         float avg_rpm = avg_freq * 60.0f;
 
-        ESP_LOGI(TAG, "   [%2ds] Count: %4d | Instant: %5.1f Hz (%4.0f RPM) | Average: %5.1f Hz (%4.0f RPM)",
-                 second, current_count, instant_freq, instant_rpm, avg_freq, avg_rpm);
+        // Show interrupt activity (interrupts per 2-second period)
+        static int last_pulse_events = 0;
+        static int last_rpm_events = 0;
+        int new_pulse_events = pulse_event_count - last_pulse_events;
+        int new_rpm_events = rpm_event_count - last_rpm_events;
+        last_pulse_events = pulse_event_count;
+        last_rpm_events = rpm_event_count;
 
-        last_count = current_count;
-        last_time = current_time;
+        ESP_LOGI(TAG, "   [%2.0fs] Count: %4d | Avg: %5.1f Hz (%4.0f RPM) | IRQs: +%d pulse, +%d RPM (total: %d/%d)",
+                 elapsed_sec, current_count, avg_freq, avg_rpm,
+                 new_pulse_events, new_rpm_events, pulse_event_count, rpm_event_count);
     }
 
     // Stop simulation
     simulation_running = false;
-    vTaskDelay(pdMS_TO_TICKS(100));  // Give task time to finish
+    vTaskDelay(pdMS_TO_TICKS(200));  // Give task time to finish
 
-    ESP_LOGI(TAG, "✅ Real-time monitoring completed");
+    ESP_LOGI(TAG, "Real-time interrupt monitoring completed");
+    ESP_LOGI(TAG, "   Total pulse interrupts: %d", pulse_event_count);
+    ESP_LOGI(TAG, "   Total RPM interrupts: %d", rpm_event_count);
 }
 
 /**
- * @brief Demonstrate PCNT operations (start/stop/clear)
+ * @brief Demonstrate tachometer operations (start/stop/clear)
  */
-static void demonstrate_pcnt_operations(void)
+static void demonstrate_tachometer_operations(void)
 {
-    ESP_LOGI(TAG, "🛠️  Demonstrating PCNT Operations");
+    ESP_LOGI(TAG, "Demonstrating Tachometer Operations");
 
-    // Test 1: Counting while stopped
-    ESP_LOGI(TAG, "   Test 1: Verifying PCNT doesn't count when stopped");
-    pcnt_unit_stop(pcnt_unit);
-    pcnt_unit_clear_count(pcnt_unit);
+    // Test 1: Monitoring control
+    ESP_LOGI(TAG, "   Test 1: Stop and restart monitoring");
+    tachometer_stop_monitoring(tachometer);
+    pulse_event_count = 0;
+    rpm_event_count = 0;
 
-    pcnt_simulator_generate_pulses(PULSE_OUTPUT_GPIO, 20, 10);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    pcnt_simulator_generate_pulses(PULSE_OUTPUT_GPIO, 30, 20);
+    vTaskDelay(pdMS_TO_TICKS(200));
 
-    int count_while_stopped = 0;
-    pcnt_unit_get_count(pcnt_unit, &count_while_stopped);
-    ESP_LOGI(TAG, "      Count while stopped: %d %s", count_while_stopped,
-             (count_while_stopped == 0) ? "✅" : "❌");
+        ESP_LOGI(TAG, "      Interrupts while monitoring stopped: Pulse=%d, RPM=%d %s",
+             pulse_event_count, rpm_event_count,
+             (pulse_event_count == 0 && rpm_event_count == 0) ? "PASS" : "FAIL");
 
-    // Test 2: Resume counting
-    ESP_LOGI(TAG, "   Test 2: Resume counting");
-    pcnt_unit_start(pcnt_unit);
+    // Test 2: Resume monitoring
+    ESP_LOGI(TAG, "   Test 2: Resume monitoring");
+    tachometer_start_monitoring(tachometer);
+    pulse_event_count = 0;
+    rpm_event_count = 0;
 
-    pcnt_simulator_generate_pulses(PULSE_OUTPUT_GPIO, 15, 10);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    pcnt_simulator_generate_pulses(PULSE_OUTPUT_GPIO, 25, 20);
+    vTaskDelay(pdMS_TO_TICKS(200));
 
-    int count_after_resume = 0;
-    pcnt_unit_get_count(pcnt_unit, &count_after_resume);
-    ESP_LOGI(TAG, "      Count after resume: %d %s", count_after_resume,
-             (count_after_resume == 15) ? "✅" : "❌");
+        ESP_LOGI(TAG, "      Interrupts after resume: Pulse=%d, RPM=%d %s",
+             pulse_event_count, rpm_event_count,
+             (pulse_event_count > 0 || rpm_event_count > 0) ? "PASS" : "FAIL");
 
     // Test 3: Clear counter
-    ESP_LOGI(TAG, "   Test 3: Clear counter");
-    pcnt_unit_clear_count(pcnt_unit);
+    ESP_LOGI(TAG, "   Test 3: Clear pulse counter");
+    int count_before_clear = 0;
+    tachometer_get_pulse_count(tachometer, &count_before_clear);
+
+    tachometer_clear_count(tachometer);
 
     int count_after_clear = 0;
-    pcnt_unit_get_count(pcnt_unit, &count_after_clear);
-    ESP_LOGI(TAG, "      Count after clear: %d %s", count_after_clear,
-             (count_after_clear == 0) ? "✅" : "❌");
+    tachometer_get_pulse_count(tachometer, &count_after_clear);
+        ESP_LOGI(TAG, "      Count before: %d, after clear: %d %s",
+             count_before_clear, count_after_clear,
+             (count_after_clear == 0) ? "PASS" : "FAIL");
 
-    ESP_LOGI(TAG, "✅ PCNT operations test completed");
+    ESP_LOGI(TAG, "Tachometer operations test completed");
 }
 
 /**
- * @brief Clean up PCNT resources
+ * @brief Clean up tachometer resources
  */
-static void cleanup_pcnt(void)
+static void cleanup_tachometer(void)
 {
-    if (pcnt_unit) {
-        pcnt_unit_stop(pcnt_unit);
-        pcnt_unit_disable(pcnt_unit);
-
-        if (pcnt_channel) {
-            pcnt_del_channel(pcnt_channel);
-        }
-
-        pcnt_del_unit(pcnt_unit);
+    if (tachometer) {
+        tachometer_stop_monitoring(tachometer);
+        tachometer_stop(tachometer);
+        tachometer_del(tachometer);
+        tachometer = NULL;
     }
 
-    ESP_LOGI(TAG, "🧹 PCNT resources cleaned up");
+    ESP_LOGI(TAG, "Tachometer resources cleaned up");
 }
 
 /**
@@ -281,47 +314,48 @@ static void cleanup_pcnt(void)
  */
 void app_main(void)
 {
-    ESP_LOGI(TAG, "🚀 ESP32 PCNT Rising Edge Counter Example");
+    ESP_LOGI(TAG, "ESP32 Interrupt-Based Tachometer Example");
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "📌 Hardware Setup:");
+    ESP_LOGI(TAG, "Hardware Setup:");
     ESP_LOGI(TAG, "   Connect GPIO %d (output) to GPIO %d (input) with a jumper wire",
              PULSE_OUTPUT_GPIO, PULSE_INPUT_GPIO);
     ESP_LOGI(TAG, "   Or connect external square wave source to GPIO %d", PULSE_INPUT_GPIO);
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "🎯 This example demonstrates:");
-    ESP_LOGI(TAG, "   ✓ PCNT rising edge counting configuration");
-    ESP_LOGI(TAG, "   ✓ Square wave pulse generation and simulation");
-    ESP_LOGI(TAG, "   ✓ Frequency measurement from pulse counts");
-    ESP_LOGI(TAG, "   ✓ RPM calculation for tachometer applications");
-    ESP_LOGI(TAG, "   ✓ Real-time monitoring and PCNT operations");
+    ESP_LOGI(TAG, "This example demonstrates:");
+    ESP_LOGI(TAG, "   - Interrupt-based pulse counting with immediate response");
+    ESP_LOGI(TAG, "   - Real-time RPM calculation triggered by pulse events");
+    ESP_LOGI(TAG, "   - Configurable watch points for interrupt frequency control");
+    ESP_LOGI(TAG, "   - Square wave pulse generation for testing (no external HW needed)");
+    ESP_LOGI(TAG, "   - Pulse and RPM callback demonstrations");
     ESP_LOGI(TAG, "");
 
-    // Initialize PCNT
-    esp_err_t ret = init_pcnt_rising_edge();
+    // Initialize interrupt-based tachometer
+    esp_err_t ret = init_interrupt_tachometer();
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "❌ Failed to initialize PCNT: %s", esp_err_to_name(ret));
+        ESP_LOGE(TAG, "Failed to initialize tachometer: %s", esp_err_to_name(ret));
         return;
     }
 
     // Run demonstrations
-    demonstrate_rising_edge_counting();
+    demonstrate_interrupt_counting();
     vTaskDelay(pdMS_TO_TICKS(2000));
 
-    demonstrate_pcnt_operations();
+    demonstrate_tachometer_operations();
     vTaskDelay(pdMS_TO_TICKS(2000));
 
     demonstrate_realtime_monitoring();
 
     // Cleanup
-    cleanup_pcnt();
+    cleanup_tachometer();
 
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "✨ PCNT Rising Edge Counter Example Completed!");
+    ESP_LOGI(TAG, "Interrupt-Based Tachometer Example Completed!");
     ESP_LOGI(TAG, "");
-    ESP_LOGI(TAG, "💡 Key Takeaways:");
-    ESP_LOGI(TAG, "   • PCNT can count up to 80MHz+ frequencies with zero CPU overhead");
-    ESP_LOGI(TAG, "   • Rising edge counting is perfect for simple frequency measurement");
-    ESP_LOGI(TAG, "   • Glitch filtering helps eliminate noise in real-world signals");
-    ESP_LOGI(TAG, "   • Real-time monitoring enables tachometer and RPM applications");
-    ESP_LOGI(TAG, "   • Start/stop/clear operations provide flexible control");
+    ESP_LOGI(TAG, "Key Takeaways:");
+    ESP_LOGI(TAG, "   - Interrupts provide immediate response to pulse events");
+    ESP_LOGI(TAG, "   - Watch points control interrupt frequency (every N pulses)");
+    ESP_LOGI(TAG, "   - Callbacks enable real-time processing without polling");
+    ESP_LOGI(TAG, "   - PCNT hardware counts pulses with zero CPU overhead");
+    ESP_LOGI(TAG, "   - Perfect for applications requiring immediate response to events");
+    ESP_LOGI(TAG, "   - Square waves can arrive at any moment and be handled instantly!");
 }
