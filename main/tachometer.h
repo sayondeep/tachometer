@@ -80,7 +80,7 @@ typedef struct {
     .count_rising_edge = true, \
     .count_falling_edge = false, \
     .sample_period_ms = 1000, \
-    .pulses_per_revolution = 1, \
+    .pulses_per_revolution = 12, \
     .enable_interrupts = true, \
     .watch_point_value = 0, \
     .gear_ratio = 0.0f, \

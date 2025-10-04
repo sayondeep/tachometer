@@ -146,7 +146,7 @@ static void demonstrate_blind_motor_simulation(void)
     ESP_LOGI(TAG, "Waiting for random motor movements...");
     ESP_LOGI(TAG, "");
 
-    for (int demo = 1; demo <= 8; demo++) {
+    for (int demo = 1; demo <= 3; demo++) {
         // Random delay before motor starts (2-15 seconds)
         int random_delay_ms = 2000 + (esp_random() % 13000);  // 2-15 seconds
         ESP_LOGI(TAG, "Demo %d: Waiting %.1f seconds for motor to start...",
@@ -159,8 +159,9 @@ static void demonstrate_blind_motor_simulation(void)
 
         vTaskDelay(pdMS_TO_TICKS(random_delay_ms));
 
-                        // Motor starts at random moment! Set target distance instead of time duration
-        int motor_speed_hz = 10 + (esp_random() % 30);            // 10-40 Hz (wider speed range)
+        // Motor starts at random moment! Set target distance instead of time duration
+        // int motor_speed_hz = 10 + (esp_random() % 30);            // 10-40 Hz (wider speed range)
+        int motor_speed_hz = 2350;
         target_distance_mm = 50.0f + (esp_random() % 950);        // 50-1000mm (5cm to 1m blind movement)
 
         // Pre-calculate target pulse count for ISR (integer-only math)
